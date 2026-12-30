@@ -1,0 +1,153 @@
+# build container for windows (64 and 32 bit) with LLVM/Clang (llvm-mingw),
+# including AddressSanitizer and UndefinedBehaviorSanitizer runtimes
+
+FROM --platform=linux/amd64 ubuntu:22.04
+
+ENV UNPRIVILEGED_USER_GROUPS=sudo
+
+# minimal build environment
+RUN apt-get update && \
+	DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install \
+		sudo make vim git-core wget curl zip unzip bzip2 xz-utils file \
+		gcc g++ gnupg ca-certificates \
+		cmake ninja-build pkg-config && \
+	apt-get -y autoremove && \
+	rm -rf /var/lib/apt/lists/*
+
+# LLVM/Clang based mingw-w64 toolchain with UCRT (required by ASAN)
+ARG LLVM_MINGW_VERSION=20261215
+ARG LLVM_MINGW_SHA256=7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be
+RUN mkdir -p /opt/llvm-mingw && \
+	curl -fsSL -o /tmp/llvm-mingw.tar.xz \
+		"https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-ubuntu-22.04-x86_64.tar.xz" && \
+	echo "${LLVM_MINGW_SHA256}  /tmp/llvm-mingw.tar.xz" | sha256sum -c - && \
+	tar -xJf /tmp/llvm-mingw.tar.xz --strip-components=1 -C /opt/llvm-mingw && \
+	rm /tmp/llvm-mingw.tar.xz
+
+# compatibility wrappers using the same CROSS_COMPILE prefix as the MXE image
+RUN set -eu; \
+	for target in x86_64-w64-mingw32 i686-w64-mingw32; do \
+		for tool in gcc g++ as ld strip ar ranlib nm objcopy objdump dlltool windres; do \
+			wrapper="/opt/llvm-mingw/bin/${target}.static-${tool}"; \
+			printf '#!/bin/sh\nif [ "$#" -eq 1 ] && [ "$1" = "--print-sysroot" ]; then\n\techo /opt/llvm-mingw/%s\n\texit 0\nfi\nexec /opt/llvm-mingw/bin/%s-%s "$@"\n' \
+				"$target" "$target" "$tool" > "$wrapper"; \
+			chmod +x "$wrapper"; \
+		done; \
+		wrapper="/opt/llvm-mingw/bin/${target}.static-pkg-config"; \
+		printf '#!/bin/sh\nexport PKG_CONFIG_LIBDIR=/opt/llvm-mingw/%s/lib/pkgconfig\nexport PKG_CONFIG_SYSROOT_DIR=/\nexec /usr/bin/pkg-config --static "$@"\n' \
+			"$target" > "$wrapper"; \
+		chmod +x "$wrapper"; \
+	done
+
+# zlib, libpng, dlfcn-win32 and SDL 1.2 for both targets
+ARG ZLIB_VERSION=1.3.1
+ARG LIBPNG_VERSION=1.6.47
+ARG DLFCN_VERSION=1.4.1
+ARG SDL_VERSION=1.2.15
+RUN set -eux; \
+	export PATH="/opt/llvm-mingw/bin:$PATH"; \
+	mkdir -p /tmp/pd-libs && cd /tmp/pd-libs; \
+	curl -fsSL -o zlib.tar.gz "https://zlib.net/fossils/zlib-${ZLIB_VERSION}.tar.gz"; \
+	curl -fsSL -o libpng.tar.gz "https://github.com/pnggroup/libpng/archive/refs/tags/v${LIBPNG_VERSION}.tar.gz"; \
+	curl -fsSL -o dlfcn.tar.gz "https://github.com/dlfcn-win32/dlfcn-win32/archive/refs/tags/v${DLFCN_VERSION}.tar.gz"; \
+	curl -fsSL -o sdl.tar.gz "https://www.libsdl.org/release/SDL-${SDL_VERSION}.tar.gz"; \
+	tar xzf zlib.tar.gz; \
+	tar xzf libpng.tar.gz; \
+	tar xzf dlfcn.tar.gz; \
+	tar xzf sdl.tar.gz; \
+	for target in x86_64-w64-mingw32 i686-w64-mingw32; do \
+		prefix="/opt/llvm-mingw/${target}"; \
+		bin="/opt/llvm-mingw/bin"; \
+		mkdir -p "${prefix}/lib" "${prefix}/include"; \
+		cp -a "zlib-${ZLIB_VERSION}" "zlib-${target}"; \
+		make -C "zlib-${target}" -f win32/Makefile.gcc \
+			PREFIX="${target}-" CFLAGS="-O2" libz.a; \
+		install -m 644 "zlib-${target}/libz.a" "${prefix}/lib/"; \
+		install -m 644 "zlib-${target}/zlib.h" "zlib-${target}/zconf.h" "${prefix}/include/"; \
+		cmake -S "libpng-${LIBPNG_VERSION}" -B "build-libpng-${target}" -G Ninja \
+			-DCMAKE_SYSTEM_NAME=Windows \
+			-DCMAKE_C_COMPILER="${bin}/${target}-gcc" \
+			-DCMAKE_RC_COMPILER="${bin}/${target}-windres" \
+			-DCMAKE_AR="${bin}/${target}-ar" \
+			-DCMAKE_RANLIB="${bin}/${target}-ranlib" \
+			-DCMAKE_INSTALL_PREFIX="${prefix}" \
+			-DCMAKE_BUILD_TYPE=Release \
+			-DPNG_SHARED=OFF -DPNG_STATIC=ON -DPNG_TESTS=OFF -DPNG_TOOLS=OFF \
+			-DZLIB_LIBRARY="${prefix}/lib/libz.a" \
+			-DZLIB_INCLUDE_DIR="${prefix}/include"; \
+		cmake --build "build-libpng-${target}"; \
+		cmake --install "build-libpng-${target}"; \
+		cmake -S "dlfcn-win32-${DLFCN_VERSION}" -B "build-dlfcn-${target}" -G Ninja \
+			-DCMAKE_SYSTEM_NAME=Windows \
+			-DCMAKE_C_COMPILER="${bin}/${target}-gcc" \
+			-DCMAKE_RC_COMPILER="${bin}/${target}-windres" \
+			-DCMAKE_AR="${bin}/${target}-ar" \
+			-DCMAKE_RANLIB="${bin}/${target}-ranlib" \
+			-DCMAKE_INSTALL_PREFIX="${prefix}" \
+			-DCMAKE_BUILD_TYPE=Release \
+			-DBUILD_SHARED_LIBS=OFF -DBUILD_TESTS=OFF; \
+		cmake --build "build-dlfcn-${target}"; \
+		cmake --install "build-dlfcn-${target}"; \
+		cp -a "SDL-${SDL_VERSION}" "SDL-${target}"; \
+		cd "SDL-${target}"; \
+		./configure --host="${target}" --prefix="${prefix}" \
+			--disable-shared --enable-static \
+			CC="${bin}/${target}-gcc" CXX="${bin}/${target}-g++" \
+			AR="${bin}/${target}-ar" RANLIB="${bin}/${target}-ranlib" \
+			STRIP="${bin}/${target}-strip" WINDRES="${bin}/${target}-windres"; \
+		make -j"$(nproc)"; \
+		make install; \
+		cd /tmp/pd-libs; \
+	done; \
+	rm -rf /tmp/pd-libs
+
+# adapt flags and behavior for GCC/MXE-oriented projects on clang/lld
+# - GNU ld accepts -Wl,-map,FILE while lld expects -Wl,-Map=FILE
+# - llvm-mingw only provides dynamic ASAN and no Windows leak sanitizer
+# - clang appends .exe to -o names that have no extension, GCC does not
+# - older GCC only warned on implicit declarations/conversions
+RUN set -eu; \
+	for target in x86_64-w64-mingw32 i686-w64-mingw32; do \
+		for tool in gcc g++; do \
+			wrapper="/opt/llvm-mingw/bin/${target}.static-${tool}"; \
+			printf '%s\n' \
+				'#!/bin/sh' \
+				'if [ "$#" -eq 1 ] && [ "$1" = "--print-sysroot" ]; then' \
+				"    echo /opt/llvm-mingw/${target}" \
+				'    exit 0' \
+				'fi' \
+				'n=$#' \
+				'sanitize=0' \
+				'for arg in "$@"; do case "$arg" in -fsanitize=*address*) sanitize=1 ;; esac; done' \
+				'want_out=0' \
+				'out=' \
+				'while [ "$n" -gt 0 ]; do' \
+				'    arg="$1"; shift; n=$((n - 1))' \
+				'    if [ "$want_out" = 1 ]; then' \
+				'        out="$arg"; want_out=0' \
+				'    else' \
+				'        case "$arg" in' \
+				'            -o) want_out=1 ;;' \
+				'            -o?*) out="${arg#-o}" ;;' \
+				'        esac' \
+				'    fi' \
+				'    case "$arg" in' \
+				'        -fsanitize=leak|-static-libasan) ;;' \
+				'        -flto|-flto=*) if [ "$sanitize" = 0 ]; then set -- "$@" "$arg"; fi ;;' \
+				'        -Wl,-map,*) set -- "$@" "-Wl,-Map=${arg#-Wl,-map,}" ;;' \
+				'        *) set -- "$@" "$arg" ;;' \
+				'    esac' \
+				'done' \
+				"/opt/llvm-mingw/bin/${target}-${tool} \"\$@\" -Wno-error=implicit-function-declaration -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion" \
+				'status=$?' \
+				'if [ "$status" -eq 0 ] && [ -n "$out" ] && [ ! -e "$out" ] && [ -e "$out.exe" ]; then' \
+				'    mv "$out.exe" "$out"' \
+				'fi' \
+				'exit "$status"' \
+				> "$wrapper"; \
+			chmod +x "$wrapper"; \
+		done; \
+	done
+
+ENV PATH=/opt/llvm-mingw/bin:$PATH
+ENV CROSS_COMPILE=x86_64-w64-mingw32.static-
