@@ -24,7 +24,7 @@ RUN	sed -i -e 's|deb.debian.org|archive.debian.org|g' -e 's|security.debian.org|
 # NB arm-none-eabi uses crt0.o as start file, while open2x libs offer crt1.o, so provide a link
 RUN	wget --no-check-certificate "https://launchpad.net/gcc-arm-embedded/4.7/4.7-2014-q2-update/+download/gcc-arm-none-eabi-4_7-2014q2-20140408-linux.tar.bz2" && \
 	tar xjCf /opt gcc-arm-none-eabi-4_7-2014q2-20140408-linux.tar.bz2 && \
-	wget --no-check-certificate "https://web.archive.org/web/http://www.open2x.org/open2x/toolchains/arm-open2x-linux-apps-gcc-4.1.1-glibc-2.3.6_i686_linux.tar.bz2.zip" && \
+	wget --tries=10 --retry-connrefused --waitretry=5 --timeout=60 --no-check-certificate "https://web.archive.org/web/http://www.open2x.org/open2x/toolchains/arm-open2x-linux-apps-gcc-4.1.1-glibc-2.3.6_i686_linux.tar.bz2.zip" && \
 	tar xjf arm-open2x-linux-apps-gcc-4.1.1-glibc-2.3.6_i686_linux.tar.bz2.zip && \
 	ln -s crt1.o /opt/open2x/gcc-4.1.1-glibc-2.3.6/arm-open2x-linux/lib/crt0.o
 
@@ -39,7 +39,7 @@ ENV CROSS_COMPILE=arm-none-eabi-
 
 # additional libraries
 RUN	cd /home && mkdir /home/lib /home/include && \
-	wget "http://www.zlib.net/zlib-1.3.1.tar.gz" && tar xzf zlib-1.3.1.tar.gz && cd zlib-1.3.1 && \
+	wget "https://zlib.net/fossils/zlib-1.3.1.tar.gz" && tar xzf zlib-1.3.1.tar.gz && cd zlib-1.3.1 && \
 	CC=arm-none-eabi-gcc CFLAGS="$CFLAGS -Os" ./configure --static --libdir=/home/lib --includedir=/home/include && \
 	make AR=arm-none-eabi-ar install
 RUN	cd /home && wget --no-check-certificate "https://downloads.sourceforge.net/project/libpng/libpng12/1.2.59/libpng-1.2.59.tar.gz" && \

@@ -20,7 +20,7 @@ RUN	sed -i -e 's|deb.debian.org|archive.debian.org|g' -e 's|security.debian.org|
 
 # toolchain and libraries
 #RUN	wget --no-check-certificate "https://storage.googleapis.com/google-code-archive-downloads/v2/code.google.com/dingoo-linux/dingux_toolchain_20091022.tar.bz2" && \
-RUN	wget --no-check-certificate "https://web.archive.org/web/http://www.treewalker.org/opendingux/opendingux-toolchain.2012-06-16.tar.bz2" && \
+RUN	wget --tries=10 --retry-connrefused --waitretry=5 --timeout=60 --no-check-certificate "https://web.archive.org/web/http://www.treewalker.org/opendingux/opendingux-toolchain.2012-06-16.tar.bz2" && \
 	tar xjCf /opt opendingux-toolchain.2012-06-16.tar.bz2
 
 # toolchain definitions
